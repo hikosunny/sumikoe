@@ -21,6 +21,7 @@ from sumikoe.i18n import STRINGS, t
 from sumikoe.isolate import InworldIsolator, MockIsolator
 from sumikoe.pipeline import Pipeline
 from sumikoe.postprocess import PostConfig
+from sumikoe.progress import StageEvent, format_event, progress_fraction, timing_line
 from sumikoe.secrets import redact, resolve_api_key
 
 CSS = """
@@ -170,6 +171,7 @@ def execute(
     lang: str,
     work_root: Path,
     on_stage=None,
+    prefix: str | None = None,
 ) -> tuple[str, dict]:
     """Run the pipeline and return ``(status markdown, preview state)``."""
     typed = (api_key or "").strip()
@@ -218,6 +220,7 @@ def execute(
             skip_gaudio=bool(skip_gaudio),
             skip_post=bool(skip_post),
             audio_stream=int(audio_stream or 0),
+            prefix=(prefix or "").strip() or None,
             isolator=isolator,
             separator=separator,
             on_stage=on_stage,
@@ -270,7 +273,11 @@ def execute(
         files=len(paths),
         clips=len(dataset.clips),
         rejected=len(dataset.rejected),
+        trimmed=f"{dataset.trimmed_silence_sec:.1f}",
     )
+    times = timing_line(lang, dataset.timings)
+    if times:
+        status = status + "\n\n" + times
     if dataset.failures:
         lines = [t(lang, "errors_head")]
         for name, ja, en in dataset.failures:
@@ -325,6 +332,7 @@ def language_updates(lang: str, mode: str, state: dict | None, status_text: str 
         gr.update(label=t(lang, "contrast"), info=t(lang, "contrast_info")),
         gr.update(label=t(lang, "device"), info=t(lang, "device_info")),
         gr.update(label=t(lang, "audio_stream")),
+        gr.update(label=t(lang, "prefix"), info=t(lang, "prefix_info")),
         gr.update(value=t(lang, "run")),
         gr.update(value=t(lang, "limits")),
         gr.update(value=t(lang, "preview_title")),
@@ -417,6 +425,7 @@ def build_demo(work_root: Path | None = None) -> gr.Blocks:
                         info=s["device_info"],
                     )
                     audio_stream = gr.Number(value=0, label=s["audio_stream"], precision=0)
+                    prefix = gr.Textbox(label=s["prefix"], info=s["prefix_info"], value="")
             run = gr.Button(s["run"], variant="primary", elem_id="run-button")
             status = gr.Markdown(s["idle"])
             banner = gr.Markdown(visible=False, elem_classes=["mock-banner"])
@@ -475,6 +484,7 @@ def build_demo(work_root: Path | None = None) -> gr.Blocks:
                 contrast,
                 device,
                 audio_stream,
+                prefix,
                 run,
                 limits,
                 preview_title,
@@ -516,11 +526,15 @@ def build_demo(work_root: Path | None = None) -> gr.Blocks:
             contrast_v,
             device_v,
             stream_v,
+            prefix_v,
             lang_value,
             progress=gr.Progress(),
         ):
-            def _stage(name: str) -> None:
-                progress(0.5, desc=name)
+            def _stage(event) -> None:
+                if not isinstance(event, StageEvent):
+                    progress(0.5, desc=str(event))
+                    return
+                progress(progress_fraction(event), desc=format_event(lang_value or "ja", event))
 
             status_text, preview_state = execute(
                 file_list,
@@ -544,6 +558,7 @@ def build_demo(work_root: Path | None = None) -> gr.Blocks:
                 lang_value or "ja",
                 root,
                 on_stage=_stage,
+                prefix=prefix_v,
             )
             first = (preview_state.get("sources") or [None])[0]
             view = preview_for(preview_state, first, None, lang_value or "ja")
@@ -577,6 +592,7 @@ def build_demo(work_root: Path | None = None) -> gr.Blocks:
                 contrast,
                 device,
                 audio_stream,
+                prefix,
                 lang,
             ],
             outputs=[

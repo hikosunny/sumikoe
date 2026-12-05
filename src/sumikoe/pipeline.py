@@ -7,8 +7,10 @@ DME then pulls dialogue out of music and effects.
 
 from __future__ import annotations
 
+import inspect
 import re
 import shutil
+import time
 import zipfile
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -19,6 +21,7 @@ from sumikoe.gaudio import MODES, MockGaudio
 from sumikoe.isolate import MockIsolator
 from sumikoe.manifest import ClipRecord, Manifest, RejectRecord, write_manifest
 from sumikoe.postprocess import PostConfig, export_whole, render
+from sumikoe.progress import STEPS, STEM_LIMIT, StageEvent, uses_cpu
 
 CONSENT_TXT = """澄み声 / Sumikoe
 権利と同意がある声だけをクローンしてください。このデータセットを作った人が、利用権と話者の同意を確認する必要があります。澄み声はその確認をしません。
@@ -52,10 +55,15 @@ class Dataset:
     zip_path: Path | None = None
     manifest_path: Path | None = None
     failures: list[tuple[str, str, str]] = field(default_factory=list)
+    trimmed_silence_sec: float = 0.0
+    timings: list[StageEvent] = field(default_factory=list)
 
 
-def safe_stem(path: Path) -> str:
-    stem = re.sub(r"[^\w.-]+", "_", path.stem, flags=re.UNICODE).strip("._")
+def clip_stem(path: Path, prefix: str | None = None, limit: int = STEM_LIMIT) -> str:
+    """A short file-name stem. Long hashes are cut to ``limit`` characters."""
+    raw = prefix.strip() if prefix and prefix.strip() else path.stem
+    stem = re.sub(r"[^\w.-]+", "_", raw, flags=re.UNICODE).strip("._-")
+    stem = stem[:limit].strip("._-")
     return stem or "audio"
 
 
@@ -77,6 +85,7 @@ class Pipeline:
     skip_gaudio: bool = False
     skip_post: bool = False
     audio_stream: int = 0
+    prefix: str | None = None
     isolator: object | None = None
     separator: object | None = None
     on_stage: object | None = None
@@ -109,6 +118,7 @@ class Pipeline:
         wavs.mkdir(parents=True, exist_ok=True)
         work.mkdir(parents=True, exist_ok=True)
         dataset = Dataset(output_dir=out)
+        self._open_timings: list[StageEvent] = []
         seen: dict[str, int] = {}
         for src in inputs:
             preview = SourcePreview(source=src.name, media=src)
@@ -120,11 +130,13 @@ class Pipeline:
                 preview.error_ja = exc.ja
                 preview.error_en = exc.en
                 dataset.failures.append((src.name, exc.ja, exc.en))
+        dataset.timings = list(self._open_timings)
         manifest = Manifest(
             clips=dataset.clips,
             rejected=dataset.rejected,
             sources=[item.source for item in dataset.previews],
             options=self._public_options(),
+            trimmed_silence_sec=round(dataset.trimmed_silence_sec, 3),
         )
         json_path, _, _ = write_manifest(manifest, out)
         dataset.manifest_path = json_path
@@ -152,11 +164,21 @@ class Pipeline:
             "loudness_dbfs": self.post.loudness_dbfs,
             "sample_rate": self.post.sample_rate,
             "mono": self.post.mono,
+            "prefix": self.prefix or "",
         }
 
-    def _stage(self, name: str) -> None:
+    def _emit(self, event: StageEvent) -> None:
+        if event.phase == "done":
+            self._open_timings.append(event)
         if callable(self.on_stage):
-            self.on_stage(name)
+            self.on_stage(event)
+
+    def _begin(self, source: str, stage: str, *, warn: str = "", audio_sec: float | None = None) -> float:
+        self._emit(StageEvent(source, stage, "start", warn=warn, audio_sec=audio_sec))
+        return time.perf_counter()
+
+    def _finish(self, source: str, stage: str, started: float) -> None:
+        self._emit(StageEvent(source, stage, "done", elapsed=time.perf_counter() - started))
 
     def _one(
         self,
@@ -167,49 +189,49 @@ class Pipeline:
         preview: SourcePreview,
         seen: dict[str, int],
     ) -> None:
-        stem = safe_stem(src)
+        stem = clip_stem(src, self.prefix)
         seen[stem] = seen.get(stem, 0) + 1
         if seen[stem] > 1:
             stem = f"{stem}_{seen[stem]}"
         folder = work / stem
         folder.mkdir(parents=True, exist_ok=True)
-        self._stage(f"extract:{src.name}")
+        started = self._begin(src.name, "extract")
         extracted = extract_audio(
             src,
             folder / "00_extracted.wav",
             stream_index=self.audio_stream,
         )
+        self._finish(src.name, "extract", started)
         preview.extracted = extracted
         current = extracted
         duration = probe_duration(extracted)
 
         if not self.skip_isolate:
-            self._stage(f"isolate:{src.name}")
-            isolated = folder / "01_isolated.wav"
-            self.isolator.isolate(current, isolated)  # type: ignore[union-attr]
+            warn = ""
+            mocked = getattr(self.isolator, "name", "") == "mock"
+            device = getattr(self.isolator, "device", None)
+            if not mocked and uses_cpu(device):
+                warn = "cpu4x"
+            started = self._begin(src.name, "isolate", warn=warn, audio_sec=duration)
+            self.isolator.isolate(current, isolated := folder / "01_isolated.wav")  # type: ignore[union-attr]
+            self._finish(src.name, "isolate", started)
             preview.isolated = isolated
             preview.ran_isolate = True
-            preview.isolate_mocked = getattr(self.isolator, "name", "") == "mock"
+            preview.isolate_mocked = mocked
             current = isolated
 
         if not self.skip_gaudio:
-            self._stage(f"gaudio:{src.name}")
             upload = folder / "01b_upload.wav"
             audio, sample_rate = load_any(current)
             save_wav(upload, audio, sample_rate, subtype="PCM_16")
             separated = folder / "02_separated.wav"
-            self.separator.separate(  # type: ignore[union-attr]
-                upload,
-                separated,
-                self.gaudio_mode,
-                duration_sec=duration,
-            )
+            self._separate(upload, separated, duration, src.name)
             preview.separated = separated
             preview.ran_gaudio = True
             preview.gaudio_mocked = getattr(self.separator, "name", "") == "mock"
             current = separated
 
-        self._stage(f"post:{src.name}")
+        started = self._begin(src.name, "clip")
         audio, sample_rate = load_any(current)
         if self.skip_post:
             rendered = [export_whole(audio, sample_rate, self.post)]
@@ -219,7 +241,9 @@ class Pipeline:
             outcome = render(audio, sample_rate, self.post)
             rendered = outcome.clips
             rejected = outcome.rejected
+            dataset.trimmed_silence_sec += outcome.trimmed_sec
             preview.ran_post = True
+        self._finish(src.name, "clip", started)
         for index, clip in enumerate(rendered, start=1):
             clip_id = f"{stem}_{index:04d}"
             rel = f"wavs/{clip_id}.wav"
@@ -262,3 +286,34 @@ class Pipeline:
             for wav in sorted(wavs.glob("*.wav")):
                 archive.write(wav, arcname=f"wavs/{wav.name}")
         return zip_path
+
+    def _separate(self, upload: Path, separated: Path, duration: float | None, source_name: str) -> None:
+        def on_progress(stage: str, phase: str, elapsed: float, detail: str = "") -> None:
+            if stage not in STEPS:
+                return
+            self._emit(
+                StageEvent(
+                    source=source_name,
+                    stage=stage,
+                    phase=phase,
+                    elapsed=elapsed,
+                    detail=detail if phase == "tick" else "",
+                )
+            )
+
+        kwargs: dict[str, object] = {"duration_sec": duration}
+        separate = self.separator.separate  # type: ignore[union-attr]
+        if _accepts(separate, "on_progress"):
+            kwargs["on_progress"] = on_progress
+        separate(upload, separated, self.gaudio_mode, **kwargs)
+
+
+def _accepts(fn: object, name: str) -> bool:
+    try:
+        signature = inspect.signature(fn)  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        return False
+    for param in signature.parameters.values():
+        if param.kind == inspect.Parameter.VAR_KEYWORD or param.name == name:
+            return True
+    return False

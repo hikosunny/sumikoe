@@ -84,6 +84,19 @@ def test_residual_bed_is_dropped_and_clean_dialogue_is_kept():
     assert all(item.reason == "residual_bed" for item in dropped.rejected)
 
 
+def test_trimmed_silence_is_separate_from_rejected_clips():
+    packed = render(_bursts(2, 2.0, 0.5), SR, _cfg(min_sec=1, max_sec=15, target_sec=8))
+    bed = np.random.default_rng(9).uniform(-0.2, 0.2, int(4 * SR)).astype(np.float32)
+    dropped = render(bed, SR, _cfg(min_sec=2, max_sec=15, target_sec=8))
+
+    assert packed.clips
+    assert packed.trimmed_sec > 0.25
+    assert not packed.rejected
+    assert dropped.rejected
+    assert not dropped.clips
+    assert dropped.trimmed_sec < 0.35
+
+
 def test_too_short_line_is_rejected():
     audio = _bursts(1, 0.6, 0.2)
     result = render(audio, SR, _cfg(min_sec=3, max_sec=15, target_sec=8))

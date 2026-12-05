@@ -71,7 +71,7 @@ export GAUDIO_API_KEY="your-key"
 
 ```bash
 # ローカルで最後まで（分離はしない）
-sumikoe process episode.mkv extra.mp4 -o dataset --mock-gaudio --mock-isolate
+sumikoe process episode.mkv extra.mp4 -o dataset --mock-gaudio --mock-isolate --prefix scene
 
 # 本番。Isolator と DME の両方がかかる
 export GAUDIO_API_KEY="your-key"
@@ -85,6 +85,12 @@ sumikoe ui
 ```
 
 UI は `http://127.0.0.1:7860` です。ファイルをドロップし、各段階の前後を聴いて、データセットの ZIP を落とします。複数ファイルを一度に処理できます。画面を開いたとき、Gaudio と Isolator のモックにはチェックが入っています。本番にするときはそのチェックを外します。段階そのものを飛ばすチェックは、最初はオフです。
+
+処理中は抽出、Isolator、Gaudio のアップロード、待機、ダウンロード、クリップ化が、経過時間つきで順に出ます。CPU の Isolator はおおよそ実時間の 4 倍です。30 秒の音声なら 2 分前後を見てください。画面のプログレスも同じ段階を示します。
+
+クリップ名はファイル名の先頭 24 文字です。長いハッシュはそのまま残りません。`--prefix scene` のように短くも指定できます。UI の「クリップ名の接頭辞」も同じです。
+
+終わりの行は、捨てたクリップ数とは別に、カットした無音の合計秒も出します。`破棄 0` は「不合格のクリップがなかった」だけで、無音を残したという意味ではありません。
 
 `--share` はページを公開します。API キーの入力欄もその URL から届くので、普段は付けないでください。
 
@@ -213,7 +219,7 @@ Dialogue is the default. The mock flags avoid the API and the isolator weights.
 
 ```bash
 # Local end-to-end. Nothing is actually separated.
-sumikoe process episode.mkv extra.mp4 -o dataset --mock-gaudio --mock-isolate
+sumikoe process episode.mkv extra.mp4 -o dataset --mock-gaudio --mock-isolate --prefix scene
 
 # Real run. Both the isolator and DME are on.
 export GAUDIO_API_KEY="your-key"
@@ -227,6 +233,12 @@ sumikoe ui
 ```
 
 The UI is at `http://127.0.0.1:7860`. Drop files, listen to before and after each stage, and download a zip of the dataset. Several files run as one batch. The mock boxes start checked so the page can be tried with no key. Uncheck them for a real run. The boxes that skip a stage start unchecked, so both stages run.
+
+While it runs, each stage prints with the time it took: extract, isolator, Gaudio upload, waiting, download, and clipping. On CPU the isolator takes about 4× realtime, so a 30 second file is around two minutes. The UI progress bar shows the same stages.
+
+Clip names use the first 24 characters of the file name, so a long hash is not kept. `--prefix scene` sets the name, and the UI has the same field.
+
+The last line reports trimmed silence separately from rejected clips. `0 dropped` means no clip failed the checks. It does not mean the pauses were kept.
 
 `--share` publishes the page, including the API key field. Leave it off.
 

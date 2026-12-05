@@ -19,7 +19,7 @@ def test_language_toggle_covers_every_label():
         {"previews": {}, "rejected": [], "banner": ""},
         STRINGS["ja"]["idle"],
     )
-    assert len(updates) == 45
+    assert len(updates) == 46
     assert updates[0]["value"] == "日本語"
     assert updates[-1]["value"] == STRINGS["en"]["idle"]
     kept = language_updates("en", "dme", {"previews": {}, "rejected": [], "banner": ""}, "1 file, 1 clip")

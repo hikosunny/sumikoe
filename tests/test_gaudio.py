@@ -83,8 +83,15 @@ def test_dme_is_the_dialogue_endpoint_and_the_key_stays_off_puts_and_logs(tmp_pa
     client, src = _client(tmp_path, transport)
     dest = tmp_path / "out.wav"
 
+    notes = []
     with caplog.at_level("DEBUG"):
-        client.separate(src, dest, "dme", duration_sec=12)
+        client.separate(
+            src,
+            dest,
+            "dme",
+            duration_sec=12,
+            on_progress=lambda stage, phase, elapsed, detail="": notes.append((stage, phase, detail)),
+        )
 
     assert dest.read_bytes() == b"RIFFdownloaded"
     creates = _by_method(transport, "POST", "/upload-multipart/create")
@@ -105,6 +112,15 @@ def test_dme_is_the_dialogue_endpoint_and_the_key_stays_off_puts_and_logs(tmp_pa
     assert SECRET not in text
     assert "X-Amz-Signature" not in text
     assert "super-secret" not in repr(client)
+    assert [item[0] for item in notes if item[1] == "done"] == [
+        "gaudio_upload",
+        "gaudio_wait",
+        "gaudio_download",
+    ]
+    assert ("gaudio_wait", "tick", "waiting") in notes
+    progress_text = " ".join(str(item) for item in notes)
+    assert SECRET not in progress_text
+    assert "X-Amz" not in progress_text
 
 
 def test_vocal_mode_posts_the_music_product(tmp_path):

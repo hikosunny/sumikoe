@@ -14,6 +14,7 @@ from sumikoe.gaudio import GaudioClient, MockGaudio
 from sumikoe.isolate import InworldIsolator, MockIsolator
 from sumikoe.pipeline import Pipeline
 from sumikoe.postprocess import PostConfig
+from sumikoe.progress import print_event
 from sumikoe.secrets import key_status, redact, resolve_api_key
 
 
@@ -57,6 +58,11 @@ def build_parser() -> argparse.ArgumentParser:
     )
     process.add_argument("--device", choices=("auto", "cpu", "cuda", "mps"), default="auto")
     process.add_argument("--audio-stream", type=int, default=0, help="Which audio track to take from a video. 0 is the first.")
+    process.add_argument(
+        "--prefix",
+        default=None,
+        help="Short clip-name prefix. Default is the first 24 characters of the file name.",
+    )
     process.add_argument("--poll-interval", type=float, default=8.0)
     process.add_argument("--poll-timeout", type=float, default=1800.0)
 
@@ -140,18 +146,21 @@ def cmd_process(args: argparse.Namespace) -> int:
         skip_gaudio=args.skip_gaudio,
         skip_post=args.skip_post,
         audio_stream=args.audio_stream,
+        prefix=args.prefix,
         isolator=isolator,
         separator=separator,
+        on_stage=lambda event: print_event(args.lang, event),
     )
     try:
         dataset = pipeline.run(list(args.inputs))
     finally:
         if isinstance(separator, GaudioClient):
             separator.close()
+    trimmed = f"{dataset.trimmed_silence_sec:.1f}"
     summary = _say(
         args.lang,
-        f"{len(args.inputs)} ファイル、{len(dataset.clips)} クリップ、破棄 {len(dataset.rejected)}。",
-        f"{len(args.inputs)} files, {len(dataset.clips)} clips, {len(dataset.rejected)} dropped.",
+        f"{len(args.inputs)} ファイル、{len(dataset.clips)} クリップ、破棄 {len(dataset.rejected)}。無音カット {trimmed} 秒。",
+        f"{len(args.inputs)} files, {len(dataset.clips)} clips, {len(dataset.rejected)} dropped. Silence trimmed: {trimmed}s.",
     )
     print(redact(summary, key))
     if args.mock_gaudio and not args.skip_gaudio:

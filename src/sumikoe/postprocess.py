@@ -80,6 +80,7 @@ class Rejection:
 class RenderResult:
     clips: list[RenderedClip] = field(default_factory=list)
     rejected: list[Rejection] = field(default_factory=list)
+    trimmed_sec: float = 0.0
 
 
 def pause_contrast_db(audio: np.ndarray, sample_rate: int) -> float:
@@ -299,7 +300,36 @@ def render(audio: np.ndarray, sample_rate: int, cfg: PostConfig) -> RenderResult
                 sample_rate=cfg.sample_rate,
             )
         )
+    result.trimmed_sec = trimmed_silence_sec(y.shape[0] / sample_rate, result)
     return result
+
+
+def trimmed_silence_sec(source_sec: float, result: RenderResult) -> float:
+    """Silence cut out of the file, not clips rejected for length or a leftover bed.
+
+    A pause that stays inside a clip is not counted. A span listed in
+    ``rejected`` is not counted either.
+    """
+    spans = [(clip.start_sec, clip.end_sec) for clip in result.clips]
+    spans.extend((item.start_sec, item.end_sec) for item in result.rejected)
+    kept = _union_length(spans)
+    return max(0.0, float(source_sec) - kept)
+
+
+def _union_length(spans: list[tuple[float, float]]) -> float:
+    ordered = sorted((start, end) for start, end in spans if end > start)
+    if not ordered:
+        return 0.0
+    total = 0.0
+    cur_start, cur_end = ordered[0]
+    for start, end in ordered[1:]:
+        if start <= cur_end:
+            cur_end = max(cur_end, end)
+        else:
+            total += cur_end - cur_start
+            cur_start, cur_end = start, end
+    total += cur_end - cur_start
+    return total
 
 
 def export_whole(audio: np.ndarray, sample_rate: int, cfg: PostConfig) -> RenderedClip:

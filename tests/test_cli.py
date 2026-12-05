@@ -46,12 +46,46 @@ def test_cli_end_to_end_with_mocks(tmp_path, monkeypatch, capsys):
     captured = capsys.readouterr()
     assert code == 0, captured.err
     assert "モック" in captured.out
+    assert "抽出" in captured.out
+    assert "無音カット" in captured.out
     assert "super-secret-key-xyz" not in captured.out + captured.err
     assert (out / "dataset.zip").is_file()
     assert (out / "manifest.csv").is_file()
     blob = (out / "manifest.json").read_text(encoding="utf-8")
     assert "super-secret-key-xyz" not in blob
     assert "gsep_dme_dtrack_v1" in blob
+
+
+def test_prefix_and_cpu_warning_text(tmp_path, capsys):
+    from sumikoe.progress import StageEvent, format_event
+
+    wav = write_wav(tmp_path / f"{'cd34' * 16}.wav", dialogue_bursts())
+    out = tmp_path / "out"
+    code = main(
+        [
+            "process",
+            str(wav),
+            "-o",
+            str(out),
+            "--mock-gaudio",
+            "--mock-isolate",
+            "--lang",
+            "en",
+            "--prefix",
+            "scene",
+        ]
+    )
+    text = capsys.readouterr().out
+    assert code == 0
+    assert "Gaudio upload" in text
+    assert "Gaudio waiting" in text
+    assert "Silence trimmed:" in text
+    assert "4×" not in text
+    manifest = (out / "manifest.json").read_text(encoding="utf-8")
+    assert '"id": "scene_0001"' in manifest
+    warning = format_event("en", StageEvent("episode.mp4", "isolate", "start", warn="cpu4x", audio_sec=30))
+    assert "120" in warning
+    assert "4×" in warning
 
 
 def test_dotenv_key_is_found_and_not_required_in_the_call(tmp_path, monkeypatch):

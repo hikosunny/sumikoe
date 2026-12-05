@@ -83,6 +83,38 @@ def test_stages_can_be_skipped_and_the_key_is_not_written(tmp_path, monkeypatch)
     assert secret not in blob
 
 
+def test_long_stem_is_shortened_and_prefix_wins(tmp_path):
+    src = write_wav(tmp_path / f"{'ab12' * 16}.wav", dialogue_bursts())
+    shortened = Pipeline(
+        output_dir=tmp_path / "short",
+        post=PostConfig(min_sec=2, max_sec=15, target_sec=8),
+    ).run([src])
+    named = Pipeline(
+        output_dir=tmp_path / "named",
+        post=PostConfig(min_sec=2, max_sec=15, target_sec=8),
+        prefix="scene",
+    ).run([src])
+
+    assert shortened.clips[0].id.startswith("ab12" * 6)
+    assert "ab12" * 7 not in shortened.clips[0].id
+    assert named.clips[0].id == "scene_0001"
+    assert shortened.trimmed_silence_sec > 0
+
+
+def test_progress_names_each_stage(tmp_path):
+    src = write_wav(tmp_path / "scene.wav", dialogue_bursts())
+    events = []
+    Pipeline(
+        output_dir=tmp_path / "out",
+        post=PostConfig(min_sec=2, max_sec=15, target_sec=8),
+        on_stage=events.append,
+    ).run([src])
+
+    done = [event.stage for event in events if event.phase == "done"]
+    assert done == ["extract", "isolate", "gaudio_upload", "gaudio_wait", "gaudio_download", "clip"]
+    assert all(event.elapsed >= 0 for event in events)
+
+
 def test_batch_of_two_files(tmp_path):
     one = write_wav(tmp_path / "a.wav", dialogue_bursts())
     two = write_wav(tmp_path / "b.wav", dialogue_bursts())

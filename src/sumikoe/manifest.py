@@ -40,6 +40,7 @@ class Manifest:
     rejected: list[RejectRecord] = field(default_factory=list)
     options: dict[str, object] = field(default_factory=dict)
     sources: list[str] = field(default_factory=list)
+    trimmed_silence_sec: float = 0.0
 
     def to_dict(self) -> dict:
         return {
@@ -50,6 +51,7 @@ class Manifest:
                 "Only clone voices you have the rights and consent to use. "
                 "権利と同意がある声だけを使ってください。"
             ),
+            "trimmed_silence_sec": self.trimmed_silence_sec,
             "options": self.options,
             "sources": self.sources,
             "clips": [asdict(clip) for clip in self.clips],

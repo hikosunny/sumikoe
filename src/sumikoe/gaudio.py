@@ -210,7 +210,15 @@ class GaudioClient:
         data = body.get("resultData")
         return data if isinstance(data, dict) else {}
 
-    def separate(self, src: Path, dest: Path, mode: str, *, duration_sec: float | None = None) -> None:
+    def separate(
+        self,
+        src: Path,
+        dest: Path,
+        mode: str,
+        *,
+        duration_sec: float | None = None,
+        on_progress=None,
+    ) -> None:
         if mode not in MODES:
             raise SumikoeError(
                 ja=f"未知の Gaudio モードです: {mode}",
@@ -219,11 +227,31 @@ class GaudioClient:
         assert_within_limits(mode, src.stat().st_size, duration_sec)
         logger.info("Gaudio separate mode=%s bytes=%s", mode, src.stat().st_size)
         spec = MODES[mode]
+
+        def report(stage: str, phase: str, started: float, detail: str = "") -> None:
+            if on_progress is None:
+                return
+            on_progress(stage, phase, max(0.0, time.perf_counter() - started), detail)
+
+        started = time.perf_counter()
+        report("gaudio_upload", "start", started)
         upload_id, _chunk = self._upload(src)
+        report("gaudio_upload", "done", started)
+        started = time.perf_counter()
+        report("gaudio_wait", "start", started)
         job_id = self._create_job(spec["product"], _job_body(mode, upload_id))
-        result = self._poll(spec["product"], job_id)
+
+        def on_tick(status: str, elapsed: float) -> None:
+            if on_progress is not None:
+                on_progress("gaudio_wait", "tick", elapsed, status)
+
+        result = self._poll(spec["product"], job_id, on_tick=on_tick)
+        report("gaudio_wait", "done", started)
         url = _pick_wav_url(result.get("downloadUrl") or {}, spec["stem"])
+        started = time.perf_counter()
+        report("gaudio_download", "start", started)
         self._download(url, dest)
+        report("gaudio_download", "done", started)
         logger.info("Gaudio result saved")
 
     def _upload(self, src: Path) -> tuple[str, int]:
@@ -301,8 +329,9 @@ class GaudioClient:
             )
         return job_id
 
-    def _poll(self, product: str, job_id: str) -> dict:
+    def _poll(self, product: str, job_id: str, on_tick=None) -> dict:
         deadline = time.monotonic() + self.poll_timeout
+        started = time.perf_counter()
         while True:
             data = self._data(
                 self._request(
@@ -314,6 +343,8 @@ class GaudioClient:
             status = str(data.get("status") or "")
             if status == "success":
                 return data
+            if on_tick is not None:
+                on_tick(status, time.perf_counter() - started)
             if status == "failed":
                 message = self._scrub(str(data.get("errorMessage") or "job failed"))
                 raise SumikoeError(
@@ -364,7 +395,15 @@ class MockGaudio:
 
     name = "mock"
 
-    def separate(self, src: Path, dest: Path, mode: str, *, duration_sec: float | None = None) -> None:
+    def separate(
+        self,
+        src: Path,
+        dest: Path,
+        mode: str,
+        *,
+        duration_sec: float | None = None,
+        on_progress=None,
+    ) -> None:
         if mode not in MODES:
             raise SumikoeError(
                 ja=f"未知の Gaudio モードです: {mode}",
@@ -373,5 +412,9 @@ class MockGaudio:
         # Still enforce the published limits so a long episode is not a surprise
         # the first time someone turns the mock off.
         assert_within_limits(mode, src.stat().st_size, duration_sec)
+        if on_progress is not None:
+            for stage in ("gaudio_upload", "gaudio_wait", "gaudio_download"):
+                on_progress(stage, "start", 0.0, "")
+                on_progress(stage, "done", 0.0, "")
         audio, sample_rate = load_any(src)
         save_wav(dest, audio, sample_rate, subtype="FLOAT")
