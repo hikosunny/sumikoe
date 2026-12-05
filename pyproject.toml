@@ -1,0 +1,44 @@
+[build-system]
+requires = ["setuptools>=68", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "sumikoe"
+version = "0.1.0"
+description = "Turn drama and stream recordings into clean dialogue clips for voice cloning."
+readme = "README.md"
+requires-python = ">=3.10"
+license = "Apache-2.0"
+authors = [{ name = "Sumikoe contributors" }]
+keywords = ["voice", "dialogue", "dataset", "voice-cloning", "audio"]
+classifiers = [
+  "Programming Language :: Python :: 3",
+  "Topic :: Multimedia :: Sound/Audio :: Speech",
+]
+dependencies = [
+  "numpy>=1.24",
+  "soundfile>=0.12",
+  "scipy>=1.11",
+  "httpx>=0.27",
+  "gradio>=4.44",
+]
+
+[project.optional-dependencies]
+isolate = ["inworld-voice-isolation>=1.0"]
+demucs = ["demucs>=4.0"]
+dev = ["pytest>=8"]
+
+[project.scripts]
+sumikoe = "sumikoe.cli:main"
+
+[project.urls]
+Homepage = "https://github.com/inworld-ai/voice-isolator"
+Gaudio = "https://www.gaudiolab.com/docs/developers/guide/getting-started/overview"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"
+pythonpath = ["."]
