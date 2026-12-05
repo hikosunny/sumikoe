@@ -16,13 +16,15 @@ import gradio as gr
 
 from sumikoe.audioio import is_video
 from sumikoe.errors import SumikoeError
+from sumikoe.demucs_sep import DemucsSeparator, MockDemucs
 from sumikoe.gaudio import GaudioClient, MockGaudio
 from sumikoe.i18n import STRINGS, t
 from sumikoe.isolate import InworldIsolator, MockIsolator
 from sumikoe.pipeline import Pipeline
 from sumikoe.postprocess import PostConfig
 from sumikoe.progress import StageEvent, format_event, progress_fraction, timing_line
-from sumikoe.secrets import redact, resolve_api_key
+from sumikoe.secrets import key_status, redact, resolve_api_key
+from sumikoe.selector import resolve_demucs_model, resolve_separator
 
 CSS = """
 .consent { border: 1px solid #c9d7cf; background: #f3f7f4; padding: 0.75rem 1rem; border-radius: 12px; }
@@ -70,7 +72,11 @@ def _stage_note(ran: bool, mocked: bool, lang: str, kind: str) -> str:
     if not ran:
         return t(lang, "skipped")
     if mocked:
-        return t(lang, "mock_isolate_note" if kind == "isolate" else "mock_gaudio_note")
+        if kind == "isolate":
+            return t(lang, "mock_isolate_note")
+        if kind == "demucs":
+            return t(lang, "mock_demucs_note")
+        return t(lang, "mock_gaudio_note")
     return ""
 
 
@@ -109,6 +115,7 @@ def preview_for(state: dict | None, source: str | None, clip: str | None, lang: 
     choices = [(item["label"], item["path"]) for item in info.get("clips") or []]
     values = [path for _, path in choices]
     chosen = clip if clip in values else (values[0] if values else None)
+    backend = info.get("separator_backend") or "gaudio"
     video = info["media"] if info.get("is_video") else None
     original_audio = None if info.get("is_video") else info.get("media")
     return {
@@ -122,7 +129,7 @@ def preview_for(state: dict | None, source: str | None, clip: str | None, lang: 
         "isolate_note": _stage_note(bool(info.get("ran_isolate")), bool(info.get("isolate_mocked")), lang, "isolate"),
         "gaudio_before": gaudio_in,
         "gaudio_after": gaudio_out,
-        "gaudio_note": _stage_note(bool(info.get("ran_gaudio")), bool(info.get("gaudio_mocked")), lang, "gaudio"),
+        "gaudio_note": _stage_note(bool(info.get("ran_gaudio")), bool(info.get("gaudio_mocked")), lang, backend),
         "clip_choices": choices,
         "clip_value": chosen,
         "clip_audio": chosen,
@@ -172,6 +179,9 @@ def execute(
     work_root: Path,
     on_stage=None,
     prefix: str | None = None,
+    separator_name: str | None = None,
+    demucs_model: str | None = None,
+    mock_demucs: bool = False,
 ) -> tuple[str, dict]:
     """Run the pipeline and return ``(status markdown, preview state)``."""
     typed = (api_key or "").strip()
@@ -199,17 +209,24 @@ def execute(
             isolator = MockIsolator()
         else:
             isolator = InworldIsolator(device=None if device == "auto" else device)
+        present_key = resolve_api_key(typed or None)
+        secrets.append(present_key or "")
+        chosen = resolve_separator(separator_name, has_api_key=bool(present_key))
         if skip_gaudio:
             separator = None
+        elif chosen == "demucs":
+            if mock_demucs:
+                separator = MockDemucs()
+            else:
+                separator = DemucsSeparator(model=resolve_demucs_model(demucs_model), device=device)
         elif mock_gaudio:
             separator = MockGaudio()
         else:
-            key = resolve_api_key(typed or None)
-            secrets.append(key or "")
+            key = present_key
             if not key:
                 raise SumikoeError(
-                    ja="Gaudio の API キーがありません。モックを付けるか、キーを入力してください。",
-                    en="No Gaudio API key. Turn on the mock, or enter a key.",
+                    ja="Gaudio の API キーがありません。Demucs を選ぶか、モックを付けるか、キーを入力してください。",
+                    en="No Gaudio API key. Choose Demucs, turn on the mock, or enter a key.",
                 )
             separator = GaudioClient(api_key=key)
         pipeline = Pipeline(
@@ -248,6 +265,7 @@ def execute(
             "ran_gaudio": item.ran_gaudio,
             "isolate_mocked": item.isolate_mocked,
             "gaudio_mocked": item.gaudio_mocked,
+            "separator_backend": item.separator_backend,
             "clips": [
                 {
                     "path": str(dataset.output_dir / clip.path),
@@ -267,7 +285,9 @@ def execute(
         for item in dataset.rejected
     ]
     banner = ""
-    if mock_gaudio and not skip_gaudio:
+    if not skip_gaudio and chosen == "demucs" and mock_demucs:
+        banner = t(lang, "mock_demucs_banner")
+    elif not skip_gaudio and chosen == "gaudio" and mock_gaudio:
         banner = t(lang, "mock_gaudio_banner")
     status = t(lang, "summary").format(
         files=len(paths),
@@ -315,7 +335,14 @@ def language_updates(lang: str, mode: str, state: dict | None, status_text: str 
         gr.update(value=t(lang, "why")),
         gr.update(label=t(lang, "drop")),
         gr.update(label=t(lang, "mode"), info=t(lang, "mode_info"), choices=_mode_choices(lang), value=mode or "dme"),
+        gr.update(
+            label=t(lang, "separator"),
+            info=t(lang, "separator_info"),
+            choices=[(t(lang, "separator_demucs"), "demucs"), (t(lang, "separator_gaudio"), "gaudio")],
+        ),
+        gr.update(label=t(lang, "demucs_model")),
         gr.update(label=t(lang, "mock_gaudio")),
+        gr.update(label=t(lang, "mock_demucs")),
         gr.update(label=t(lang, "mock_isolate")),
         gr.update(label=t(lang, "api_key"), info=t(lang, "api_key_info")),
         gr.update(label=t(lang, "advanced")),
@@ -393,9 +420,22 @@ def build_demo(work_root: Path | None = None) -> gr.Blocks:
                 label=s["mode"],
                 info=s["mode_info"],
             )
+            initial_separator = "gaudio" if key_status() != "missing" else "demucs"
+            separator = gr.Radio(
+                choices=[(s["separator_demucs"], "demucs"), (s["separator_gaudio"], "gaudio")],
+                value=initial_separator,
+                label=s["separator"],
+                info=s["separator_info"],
+            )
+            demucs_model = gr.Dropdown(
+                choices=["htdemucs", "htdemucs_ft"],
+                value="htdemucs",
+                label=s["demucs_model"],
+            )
             limits = gr.Markdown(s["limits"])
             with gr.Row():
                 mock_gaudio = gr.Checkbox(value=True, label=s["mock_gaudio"])
+                mock_demucs = gr.Checkbox(value=True, label=s["mock_demucs"])
                 mock_isolate = gr.Checkbox(value=True, label=s["mock_isolate"])
             api_key = gr.Textbox(label=s["api_key"], type="password", info=s["api_key_info"], interactive=False)
             with gr.Accordion(s["advanced"], open=False) as advanced:
@@ -467,7 +507,10 @@ def build_demo(work_root: Path | None = None) -> gr.Blocks:
                 why,
                 files,
                 mode,
+                separator,
+                demucs_model,
                 mock_gaudio,
+                mock_demucs,
                 mock_isolate,
                 api_key,
                 advanced,
@@ -510,7 +553,10 @@ def build_demo(work_root: Path | None = None) -> gr.Blocks:
         def on_run(
             file_list,
             mode_value,
+            separator_value,
+            demucs_model_value,
             mock_g,
+            mock_d,
             mock_i,
             key,
             sk_i,
@@ -559,6 +605,9 @@ def build_demo(work_root: Path | None = None) -> gr.Blocks:
                 root,
                 on_stage=_stage,
                 prefix=prefix_v,
+                separator_name=separator_value,
+                demucs_model=demucs_model_value,
+                mock_demucs=bool(mock_d),
             )
             first = (preview_state.get("sources") or [None])[0]
             view = preview_for(preview_state, first, None, lang_value or "ja")
@@ -576,7 +625,10 @@ def build_demo(work_root: Path | None = None) -> gr.Blocks:
             inputs=[
                 files,
                 mode,
+                separator,
+                demucs_model,
                 mock_gaudio,
+                mock_demucs,
                 mock_isolate,
                 api_key,
                 skip_isolate,

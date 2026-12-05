@@ -10,12 +10,14 @@ from sumikoe import __version__
 from sumikoe.audioio import tool
 from sumikoe.device import describe_device
 from sumikoe.errors import SumikoeError
+from sumikoe.demucs_sep import DemucsSeparator, MockDemucs
 from sumikoe.gaudio import GaudioClient, MockGaudio
 from sumikoe.isolate import InworldIsolator, MockIsolator
 from sumikoe.pipeline import Pipeline
 from sumikoe.postprocess import PostConfig
 from sumikoe.progress import print_event
 from sumikoe.secrets import key_status, redact, resolve_api_key
+from sumikoe.selector import resolve_demucs_model, resolve_separator
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -32,13 +34,25 @@ def build_parser() -> argparse.ArgumentParser:
     process = sub.add_parser("process", parents=[parent], help="Build a dataset from audio or video files.")
     process.add_argument("inputs", nargs="+", type=Path, help="Audio or video files. mp4 and mkv are first-class.")
     process.add_argument("-o", "--output", required=True, type=Path, help="Output directory.")
+    process.add_argument(
+        "--separator",
+        choices=("gaudio", "demucs"),
+        default=None,
+        help="After the isolator. Default: gaudio if GAUDIO_API_KEY is set, otherwise demucs. SUMIKOE_SEPARATOR overrides the default.",
+    )
+    process.add_argument(
+        "--demucs-model",
+        default=None,
+        help="htdemucs (default) or htdemucs_ft. SUMIKOE_DEMUCS_MODEL overrides the default.",
+    )
     process.add_argument("--gaudio-mode", choices=("dme", "vocal"), default="dme")
     process.add_argument(
         "--gaudio-api-key",
         default=None,
         help="Prefer the GAUDIO_API_KEY environment variable. The value is not logged.",
     )
-    process.add_argument("--mock-gaudio", action="store_true", help="Skip the API and pass audio through.")
+    process.add_argument("--mock-gaudio", action="store_true", help="Skip the Gaudio API and pass audio through.")
+    process.add_argument("--mock-demucs", action="store_true", help="Skip Demucs and pass audio through.")
     process.add_argument("--mock-isolate", action="store_true", help="Skip the neural isolator.")
     process.add_argument("--skip-isolate", action="store_true")
     process.add_argument("--skip-gaudio", action="store_true")
@@ -95,14 +109,22 @@ def cmd_doctor(args: argparse.Namespace) -> int:
     except ImportError:
         print(_say(args.lang, "inworld-voice-isolation: 未インストール（pip install 'sumikoe[isolate]'）", "inworld-voice-isolation: not installed (pip install 'sumikoe[isolate]')"))
     print(f"GAUDIO_API_KEY: {key_status()}")
+    chosen = resolve_separator(None, has_api_key=key_status() != "missing")
+    print(_say(args.lang, f"標準の分離: {chosen}", f"default separator: {chosen}"))
     print(_say(args.lang, "標準の Gaudio モード: 台詞 (DME)", "default Gaudio mode: dialogue (DME)"))
+    try:
+        import demucs  # noqa: F401
+
+        print("demucs: installed")
+    except ImportError:
+        print(_say(args.lang, "demucs: 未インストール（pip install 'sumikoe[demucs]'）", "demucs: not installed (pip install 'sumikoe[demucs]')"))
     return 0
 
 
 def _missing_key(lang: str) -> SumikoeError:
     return SumikoeError(
-        ja="Gaudio の API キーがありません。GAUDIO_API_KEY を設定するか、試すだけなら --mock-gaudio を付けてください。",
-        en="No Gaudio API key. Set GAUDIO_API_KEY, or pass --mock-gaudio to try the pipeline locally.",
+        ja="Gaudio の API キーがありません。GAUDIO_API_KEY を設定するか、--separator demucs か --mock-gaudio を使ってください。",
+        en="No Gaudio API key. Set GAUDIO_API_KEY, or use --separator demucs or --mock-gaudio.",
     )
 
 
@@ -125,12 +147,20 @@ def cmd_process(args: argparse.Namespace) -> int:
         isolator = InworldIsolator(device=None if args.device == "auto" else args.device)
 
     separator = None
-    key = None
+    key = resolve_api_key(args.gaudio_api_key)
+    separator_name = resolve_separator(args.separator, has_api_key=bool(key))
     if not args.skip_gaudio:
-        if args.mock_gaudio:
+        if separator_name == "demucs":
+            if args.mock_demucs:
+                separator = MockDemucs()
+            else:
+                separator = DemucsSeparator(
+                    model=resolve_demucs_model(args.demucs_model),
+                    device=args.device,
+                )
+        elif args.mock_gaudio:
             separator = MockGaudio()
         else:
-            key = resolve_api_key(args.gaudio_api_key)
             if not key:
                 raise _missing_key(args.lang)
             separator = GaudioClient(
@@ -163,7 +193,9 @@ def cmd_process(args: argparse.Namespace) -> int:
         f"{len(args.inputs)} files, {len(dataset.clips)} clips, {len(dataset.rejected)} dropped. Silence trimmed: {trimmed}s.",
     )
     print(redact(summary, key))
-    if args.mock_gaudio and not args.skip_gaudio:
+    if args.mock_demucs and separator_name == "demucs" and not args.skip_gaudio:
+        print(_say(args.lang, "Demucs はモックです。分離はしていません。", "Demucs was mocked. Nothing was separated."))
+    if args.mock_gaudio and separator_name == "gaudio" and not args.skip_gaudio:
         print(_say(args.lang, "Gaudio はモックです。分離はしていません。", "Gaudio was mocked. Nothing was separated."))
     if args.mock_isolate and not args.skip_isolate:
         print(_say(args.lang, "Voice Isolator はモックです。", "The Voice Isolator was mocked."))

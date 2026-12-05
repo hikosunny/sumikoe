@@ -144,6 +144,7 @@ class GaudioClient:
 
     def __post_init__(self) -> None:
         self.name = "gaudio"
+        self.backend = "gaudio"
         _quiet_http_logs()
         self.api_key = self.api_key.strip()
         if not self.api_key:
@@ -394,6 +395,7 @@ class MockGaudio:
     """
 
     name = "mock"
+    backend = "gaudio"
 
     def separate(
         self,

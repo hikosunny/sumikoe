@@ -10,10 +10,10 @@ mp4 や mkv をそのまま入れると、次の順で処理します。
 
 1. **音声を抽出する**（ffmpeg）。映像の音声トラックを 48 kHz の WAV にします。
 2. **Inworld Voice Isolator** で、音色と息遣いを残したままノイズと部屋の響きを落とします。オフライン、48 kHz。
-3. **Gaudio の DME** で、台詞を音楽と効果音から分けます。標準のモデルは `gsep_dme_dtrack_v1`、結果の幹は `dtrack` です。歌のボーカルが欲しいときだけ GSEP-Music-HQ に切り替えます。
+3. **分離**する。標準は、API キーが無いときは **Demucs**（無料・手元）、キーがあるときは **Gaudio の DME**（`gsep_dme_dtrack_v1`、結果は `dtrack`）です。歌のボーカルが欲しいときだけ Gaudio を GSEP-Music-HQ に切り替えます。
 4. **クリップ化する**。文の切れ目で 3〜15 秒に切り、残った BGM が大きい区間は捨て、音量を揃えて WAV と一覧（CSV / JSON）にします。
 
-段階はどれか飛ばせます。順番は入れ替えられません。Isolator と Gaudio は、どちらも最初から有効です。
+段階はどれか飛ばせます。順番は入れ替えられません。Isolator のあとに、Demucs か Gaudio のどちらかがかかります。
 
 ## なぜ Isolator のあとに Gaudio か
 
@@ -21,16 +21,36 @@ Voice Isolator はノイズと残響を落とすモデルで、音楽の分離�
 
 先に Isolator をかけると、部屋鳴りと広帯域の雑音が薄くなった状態で DME が動きます。BGM と効果音が残りにくく、声の音色は残ります。逆にすると、湿った混ざり音のまま分離することになります。
 
-同じ素材で聴き比べた結果、Isolator だけより **Isolator のあとに Gaudio** を通した方が台詞はきれいでした。そのため両方を標準でかけます。
+同じ素材で聴き比べた結果、Isolator だけより **Isolator のあとに分離**した方が台詞はきれいでした。Demucs を Gaudio の代わりにかけたときも、仕上がりは近いものでした。
+
+## 分離の選び方
+
+| | Demucs | Gaudio |
+| --- | --- | --- |
+| 費用 | 無料。MIT。手元で動く | 分単位の有料 API。登録時のクレジットは文書上 $20 |
+| キー | 不要 | `GAUDIO_API_KEY` |
+| 何を残すか | `htdemucs` の vocals（`--demucs-model htdemucs_ft` で精度寄り） | 台詞なら DME の `dtrack`。歌なら `vocal` |
+| インストール | `pip install -e ".[demucs]"` | 追加パッケージは不要 |
+
+キーが無く、`SUMIKOE_SEPARATOR` も空なら Demucs です。キーがあるときは Gaudio です。`--separator demucs` または `--separator gaudio` で固定できます。
+
+Demucs は 44.1 kHz で分離します。Isolator の 48 kHz は渡すときに合わせ、書き出しのサンプルレートでまた変換します。デバイスは `--device` で、auto なら CUDA、次に Apple Metal、なければ CPU です。
+
+```bash
+sumikoe process episode.mkv -o dataset --separator demucs --mock-isolate
+sumikoe process episode.mkv -o dataset --separator gaudio --gaudio-mode dme
+sumikoe process episode.mkv -o dataset --separator demucs --mock-demucs --mock-isolate
+```
 
 ## 必要なもの
 
 - Python 3.10 以上
 - ffmpeg（`ffmpeg` と `ffprobe` が PATH にあること）
-- 本番の分離には [Gaudio Developers](https://www.gaudiolab.com/developers) の API キー
+- Demucs で分離するなら `pip install -e ".[demucs]"`（初回にモデルを取ります）
+- Gaudio で分離するなら [Gaudio Developers](https://www.gaudiolab.com/developers) の API キー。利用は分単位の課金で、登録時のクレジットは文書上 $20 です
 - 本番の Isolator には `pip install "sumikoe[isolate]"`（初回に Hugging Face から重みを取ります）
 
-Isolator は CUDA があれば GPU、対応する PyTorch なら Apple Metal、なければ CPU で動きます。Gaudio の分離はクラウド側です。クリップ化は CPU です。
+Isolator と Demucs は CUDA があれば GPU、対応する PyTorch なら Apple Metal、なければ CPU です。Gaudio の分離はクラウド側です。クリップ化は CPU です。
 
 ## セットアップ
 
@@ -158,10 +178,10 @@ Drop an mp4 or mkv and it runs, in this order:
 
 1. **Extract** the audio with ffmpeg to a 48 kHz WAV. Video is a normal input, not an afterthought.
 2. **Inworld Voice Isolator**, offline at 48 kHz. It lowers noise and reverb and keeps timbre and breaths.
-3. **Gaudio DME** dialogue separation. The default model is `gsep_dme_dtrack_v1` and the result stem is `dtrack`. Switch to the GSEP-Music-HQ vocal stem only when you want a sung vocal.
+3. **Separate.** With no API key the default is **Demucs** (free, on this machine). With `GAUDIO_API_KEY` set, the default is **Gaudio DME** (`gsep_dme_dtrack_v1`, stem `dtrack`). Switch Gaudio to the music vocal stem only when you want a sung vocal.
 4. **Cut clips** on sentence pauses (about 3–15 seconds), drop spans where leftover music or effects are still loud, normalize loudness, and write WAV plus a CSV and JSON manifest.
 
-Any stage can be skipped. The order cannot be changed. The isolator and Gaudio both start enabled.
+Any stage can be skipped. The order cannot be changed. After the isolator, either Demucs or Gaudio runs.
 
 ## Why the isolator runs before Gaudio
 
@@ -169,16 +189,36 @@ The Voice Isolator is not a music separator. It removes noise and reverb. Gaudio
 
 Isolation first hands DME a drier signal, so the bed and effects peel away more cleanly while the speaker stays. The other order separates a wet mix.
 
-A listening check on real material agreed: **isolator, then Gaudio** was cleaner than the isolator alone. Both stages stay on unless you skip one.
+A listening check on real material agreed: **isolation, then separation** was cleaner than the isolator alone. Putting Demucs in Gaudio's place was comparable.
+
+## Choosing a separator
+
+| | Demucs | Gaudio |
+| --- | --- | --- |
+| Cost | Free. MIT. Runs locally | Paid per minute. Signup credit is $20 in their docs |
+| Key | None | `GAUDIO_API_KEY` |
+| What you keep | vocals from `htdemucs` (`--demucs-model htdemucs_ft` for the slower fine-tuned bag) | DME `dtrack` for dialogue, or `vocal` for a sung stem |
+| Install | `pip install -e ".[demucs]"` | No extra package |
+
+With no key and no `SUMIKOE_SEPARATOR`, the separator is Demucs. With a key, it is Gaudio. `--separator demucs` or `--separator gaudio` forces one.
+
+Demucs separates at 44.1 kHz. Isolator audio is 48 kHz and is resampled on the way in, then again to the export rate. `--device auto` uses CUDA, then Apple Metal, then CPU.
+
+```bash
+sumikoe process episode.mkv -o dataset --separator demucs --mock-isolate
+sumikoe process episode.mkv -o dataset --separator gaudio --gaudio-mode dme
+sumikoe process episode.mkv -o dataset --separator demucs --mock-demucs --mock-isolate
+```
 
 ## Requirements
 
 - Python 3.10+
 - ffmpeg and ffprobe on `PATH`
-- A [Gaudio Developers](https://www.gaudiolab.com/developers) API key for a real separation
+- `pip install -e ".[demucs]"` to separate with Demucs (the model downloads on first use)
+- A [Gaudio Developers](https://www.gaudiolab.com/developers) API key to separate with Gaudio. Usage is billed per minute. Their docs include $20 of signup credit
 - `pip install "sumikoe[isolate]"` for the real isolator (weights download from Hugging Face on first use)
 
-The isolator uses CUDA when it is available, Apple Metal on a supported PyTorch, and the CPU otherwise. Gaudio runs in the cloud. Clip cutting is CPU.
+The isolator and Demucs use CUDA when it is available, Apple Metal on a supported PyTorch, and the CPU otherwise. Gaudio runs in the cloud. Clip cutting is CPU.
 
 ## Setup
 

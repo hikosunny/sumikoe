@@ -8,8 +8,10 @@ from tests.media import dialogue_bursts, write_wav
 def test_both_languages_cover_the_same_keys():
     assert set(STRINGS["ja"]) == set(STRINGS["en"])
     assert STRINGS["ja"]["toggle"] == "English"
-    assert "DME" in STRINGS["ja"]["order"]
-    assert "DME" in STRINGS["en"]["order"]
+    assert "Demucs" in STRINGS["ja"]["order"]
+    assert "Demucs" in STRINGS["en"]["order"]
+    assert "gsep_dme_dtrack_v1" in STRINGS["ja"]["mode_info"]
+    assert "gsep_dme_dtrack_v1" in STRINGS["en"]["mode_info"]
 
 
 def test_language_toggle_covers_every_label():
@@ -19,7 +21,7 @@ def test_language_toggle_covers_every_label():
         {"previews": {}, "rejected": [], "banner": ""},
         STRINGS["ja"]["idle"],
     )
-    assert len(updates) == 46
+    assert len(updates) == 49
     assert updates[0]["value"] == "日本語"
     assert updates[-1]["value"] == STRINGS["en"]["idle"]
     kept = language_updates("en", "dme", {"previews": {}, "rejected": [], "banner": ""}, "1 file, 1 clip")
@@ -91,6 +93,7 @@ def test_ui_refuses_a_live_call_without_a_key(tmp_path, monkeypatch):
         0,
         "en",
         tmp_path / "work",
+        separator_name="gaudio",
     )
     assert "API key" in status
     assert state["zip"] is None

@@ -13,6 +13,7 @@ STEM_LIMIT = 24
 STEPS = (
     "extract",
     "isolate",
+    "demucs",
     "gaudio_upload",
     "gaudio_wait",
     "gaudio_download",

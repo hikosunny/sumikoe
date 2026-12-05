@@ -25,6 +25,7 @@ dependencies = [
 
 [project.optional-dependencies]
 isolate = ["inworld-voice-isolation>=1.0"]
+demucs = ["demucs>=4.0"]
 dev = ["pytest>=8"]
 
 [project.scripts]

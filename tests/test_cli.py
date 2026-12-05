@@ -6,6 +6,7 @@ from tests.media import dialogue_bursts, mux_video, write_wav
 def test_dialogue_mode_is_the_default():
     args = build_parser().parse_args(["process", "episode.mkv", "-o", "out"])
     assert args.gaudio_mode == "dme"
+    assert args.separator is None
     assert args.skip_isolate is False
     assert args.skip_gaudio is False
     assert args.mock_gaudio is False
@@ -14,7 +15,7 @@ def test_dialogue_mode_is_the_default():
 
 def test_missing_key_fails_without_printing_a_secret(tmp_path, capsys, monkeypatch):
     monkeypatch.delenv("GAUDIO_API_KEY", raising=False)
-    code = main(["process", "missing.wav", "-o", str(tmp_path / "out"), "--lang", "en"])
+    code = main(["process", "missing.wav", "-o", str(tmp_path / "out"), "--lang", "en", "--separator", "gaudio"])
     captured = capsys.readouterr()
     assert code == 1
     assert "GAUDIO_API_KEY" in captured.err
@@ -73,6 +74,8 @@ def test_prefix_and_cpu_warning_text(tmp_path, capsys):
             "en",
             "--prefix",
             "scene",
+            "--separator",
+            "gaudio",
         ]
     )
     text = capsys.readouterr().out

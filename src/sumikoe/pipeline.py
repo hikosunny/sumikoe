@@ -42,6 +42,7 @@ class SourcePreview:
     ran_post: bool = False
     gaudio_mocked: bool = False
     isolate_mocked: bool = False
+    separator_backend: str = "gaudio"
     error_ja: str | None = None
     error_en: str | None = None
 
@@ -154,6 +155,8 @@ class Pipeline:
             "skip_gaudio": self.skip_gaudio,
             "skip_post": self.skip_post,
             "isolate": getattr(isolator, "name", "skipped" if self.skip_isolate else "custom"),
+            "separator": getattr(separator, "backend", "gaudio" if not self.skip_gaudio else "skipped"),
+            "demucs_model": getattr(separator, "model_name", ""),
             "gaudio": getattr(separator, "name", "skipped" if self.skip_gaudio else "custom"),
             "audio_stream": self.audio_stream,
             "min_sec": self.post.min_sec,
@@ -228,6 +231,7 @@ class Pipeline:
             self._separate(upload, separated, duration, src.name)
             preview.separated = separated
             preview.ran_gaudio = True
+            preview.separator_backend = getattr(self.separator, "backend", "gaudio")
             preview.gaudio_mocked = getattr(self.separator, "name", "") == "mock"
             current = separated
 
